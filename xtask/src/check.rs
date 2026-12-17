@@ -9,11 +9,18 @@ use crate::workspace_root;
 /// the first step that fails.
 pub fn run() -> Result<(), String> {
     crate::run(cargo().args(["fmt", "--all"]))?;
-    crate::run(cargo().args(["clippy", "--all-targets", "--", "-D", "warnings"]))?;
-    crate::run(cargo().arg("test"))?;
+    crate::run(cargo().args([
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]))?;
+    crate::run(cargo().args(["test", "--workspace"]))?;
     crate::run(
         cargo()
-            .args(["doc", "--no-deps"])
+            .args(["doc", "--workspace", "--no-deps"])
             .env("RUSTDOCFLAGS", "-D warnings"),
     )
 }

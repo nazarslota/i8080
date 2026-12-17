@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["app", "crates/*", "xtask"]
+# `cargo run`, `cargo test` and the rest skip xtask unless you pass
+# --workspace, so `cargo run` finds one binary: altair.
+default-members = ["app", "crates/*"]
 
 [workspace.package]
 version = "0.1.0"
