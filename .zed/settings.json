@@ -1,0 +1,9 @@
+// Project settings for Zed. Markdown shows a guide at the 80-column limit.
+{
+  "languages": {
+    "Markdown": {
+      "preferred_line_length": 80,
+      "wrap_guides": [80]
+    }
+  }
+}
