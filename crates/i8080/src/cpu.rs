@@ -4,7 +4,8 @@ use crate::alu;
 use crate::condition::Condition;
 use crate::cycles::{self, HALTED_STEP_CYCLES};
 use crate::instruction::{Instruction, Operand8, Operand16, StackOperand};
-use crate::{Flags, IoBus, MemoryBus, Registers};
+use crate::machine_cycle::MachineCycles;
+use crate::{Flags, IoBus, MachineCycle, MemoryBus, Registers, Status};
 
 /// The Intel 8080 processor.
 ///
@@ -33,6 +34,8 @@ pub struct Cpu {
     halted: bool,
     interrupts_enabled: bool,
     interrupt_deferred: bool,
+    /// The machine cycles of the last step or accepted interrupt.
+    machine_cycles: MachineCycles,
 }
 
 impl Cpu {
@@ -128,12 +131,19 @@ impl Cpu {
     /// assert_eq!(cpu.step(&mut bus), HALTED_STEP_CYCLES); // the CPU waits
     /// ```
     pub fn step(&mut self, bus: &mut (impl MemoryBus + IoBus)) -> u32 {
+        self.machine_cycles.clear();
         if self.halted {
             return HALTED_STEP_CYCLES;
         }
 
-        // Fetch and decode: read the instruction's bytes starting at PC.
-        let instruction = Instruction::decode(|| self.fetch_byte(bus));
+        // Fetch and decode: read the instruction's bytes starting at PC. The
+        // opcode comes in the M1 cycle, the operands in memory read cycles.
+        let mut status = Status::INSTRUCTION_FETCH;
+        let instruction = Instruction::decode(|| {
+            let byte = self.fetch_byte(bus, status);
+            status = Status::MEMORY_READ;
+            byte
+        });
         self.execute(bus, instruction)
     }
 
@@ -150,6 +160,11 @@ impl Cpu {
     /// finished, this returns `None` without touching `bus` or calling
     /// `next_byte`. The CPU keeps no pending request; the device must keep
     /// requesting service while its interrupt line stays high.
+    ///
+    /// The opcode comes in an interrupt acknowledge cycle with `PC` on the
+    /// address bus, and [`machine_cycles`](Cpu::machine_cycles) records it.
+    /// The manual says the CPU takes no further special action, so any later
+    /// bytes come in memory read cycles.
     ///
     /// ```
     /// use i8080::{Bus, Cpu, Unconnected};
@@ -173,16 +188,40 @@ impl Cpu {
     pub fn interrupt(
         &mut self,
         bus: &mut (impl MemoryBus + IoBus),
-        next_byte: impl FnMut() -> u8,
+        mut next_byte: impl FnMut() -> u8,
     ) -> Option<u32> {
         if !self.interrupts_enabled || self.interrupt_deferred {
             return None;
         }
 
+        self.machine_cycles.clear();
+        let mut status = if self.halted {
+            Status::INTERRUPT_ACKNOWLEDGE_WHILE_HALT
+        } else {
+            Status::INTERRUPT_ACKNOWLEDGE
+        };
         self.interrupts_enabled = false;
         self.halted = false;
-        let instruction = Instruction::decode(next_byte);
+        let address = self.registers.pc;
+        let instruction = Instruction::decode(|| {
+            let byte = next_byte();
+            self.machine_cycles.push(MachineCycle {
+                status,
+                address,
+                data: Some(byte),
+            });
+            status = Status::MEMORY_READ;
+            byte
+        });
         Some(self.execute(bus, instruction))
+    }
+
+    /// Returns the machine cycles of the last [`step`](Cpu::step) or
+    /// accepted [`interrupt`](Cpu::interrupt), oldest first. A step of a
+    /// halted CPU runs no cycle and leaves the list empty. See
+    /// [`MachineCycle`] for an example.
+    pub fn machine_cycles(&self) -> &[MachineCycle] {
+        self.machine_cycles.as_slice()
     }
 
     /// Executes a decoded instruction from memory or an interrupting device.
@@ -260,7 +299,8 @@ impl Cpu {
 
     /// `STAX dst`: stores `A` at the address in `BC` or `DE`.
     fn stax(&mut self, memory: &mut impl MemoryBus, dst: Operand16) -> u32 {
-        memory.write(self.read_pair(dst), self.registers.a);
+        let address = self.read_pair(dst);
+        self.write(memory, Status::MEMORY_WRITE, address, self.registers.a);
         cycles::STAX
     }
 
@@ -333,7 +373,8 @@ impl Cpu {
 
     /// `LDAX src`: loads `A` from the address in `BC` or `DE`.
     fn ldax(&mut self, memory: &mut impl MemoryBus, src: Operand16) -> u32 {
-        self.registers.a = memory.read(self.read_pair(src));
+        let address = self.read_pair(src);
+        self.registers.a = self.read(memory, Status::MEMORY_READ, address);
         cycles::LDAX
     }
 
@@ -374,8 +415,9 @@ impl Cpu {
 
     /// `SHLD address`: stores `L` at `address` and `H` at the next byte.
     fn shld(&mut self, memory: &mut impl MemoryBus, address: u16) -> u32 {
-        memory.write(address, self.registers.l);
-        memory.write(address.wrapping_add(1), self.registers.h);
+        self.write(memory, Status::MEMORY_WRITE, address, self.registers.l);
+        let next = address.wrapping_add(1);
+        self.write(memory, Status::MEMORY_WRITE, next, self.registers.h);
         cycles::SHLD
     }
 
@@ -389,8 +431,9 @@ impl Cpu {
 
     /// `LHLD address`: loads `L` from `address` and `H` from the next byte.
     fn lhld(&mut self, memory: &mut impl MemoryBus, address: u16) -> u32 {
-        self.registers.l = memory.read(address);
-        self.registers.h = memory.read(address.wrapping_add(1));
+        self.registers.l = self.read(memory, Status::MEMORY_READ, address);
+        let next = address.wrapping_add(1);
+        self.registers.h = self.read(memory, Status::MEMORY_READ, next);
         cycles::LHLD
     }
 
@@ -402,7 +445,7 @@ impl Cpu {
 
     /// `STA address`: stores `A` at `address`.
     fn sta(&mut self, memory: &mut impl MemoryBus, address: u16) -> u32 {
-        memory.write(address, self.registers.a);
+        self.write(memory, Status::MEMORY_WRITE, address, self.registers.a);
         cycles::STA
     }
 
@@ -414,7 +457,7 @@ impl Cpu {
 
     /// `LDA address`: loads `A` from `address`.
     fn lda(&mut self, memory: &mut impl MemoryBus, address: u16) -> u32 {
-        self.registers.a = memory.read(address);
+        self.registers.a = self.read(memory, Status::MEMORY_READ, address);
         cycles::LDA
     }
 
@@ -424,8 +467,14 @@ impl Cpu {
         cycles::CMC
     }
 
-    /// `HLT`: stops the CPU. Later steps execute nothing.
+    /// `HLT`: stops the CPU. Later steps execute nothing. The CPU ends the
+    /// instruction with a halt acknowledge cycle that moves no byte.
     fn hlt(&mut self) -> u32 {
+        self.machine_cycles.push(MachineCycle {
+            status: Status::HALT_ACKNOWLEDGE,
+            address: self.registers.pc,
+            data: None,
+        });
         self.halted = true;
         cycles::HLT
     }
@@ -623,7 +672,13 @@ impl Cpu {
 
     /// `OUT port`: writes `A` to an I/O port.
     fn out(&mut self, io: &mut impl IoBus, port: u8) -> u32 {
-        io.output(port, self.registers.a);
+        let value = self.registers.a;
+        io.output(port, value);
+        self.machine_cycles.push(MachineCycle {
+            status: Status::OUTPUT_WRITE,
+            address: port_address(port),
+            data: Some(value),
+        });
         cycles::OUT
     }
 
@@ -636,7 +691,13 @@ impl Cpu {
     /// `IN port`: reads an I/O port into `A`. `in` is a Rust keyword, so
     /// the method takes the raw name `r#in`.
     fn r#in(&mut self, io: &mut impl IoBus, port: u8) -> u32 {
-        self.registers.a = io.input(port);
+        let value = io.input(port);
+        self.machine_cycles.push(MachineCycle {
+            status: Status::INPUT_READ,
+            address: port_address(port),
+            data: Some(value),
+        });
+        self.registers.a = value;
         cycles::IN
     }
 
@@ -648,13 +709,16 @@ impl Cpu {
     }
 
     /// `XTHL`: swaps `L` with the byte at `SP` and `H` with the byte at
-    /// `SP + 1`. `SP` stays as it was.
+    /// `SP + 1`. `SP` stays as it was. As on the 8080, it writes `H` first.
     fn xthl(&mut self, memory: &mut impl MemoryBus) -> u32 {
         let sp = self.registers.sp;
-        let top = u16::from_le_bytes([memory.read(sp), memory.read(sp.wrapping_add(1))]);
+        let next = sp.wrapping_add(1);
+        let low = self.read(memory, Status::STACK_READ, sp);
+        let high = self.read(memory, Status::STACK_READ, next);
+        let top = u16::from_le_bytes([low, high]);
         let [high, low] = self.registers.hl().to_be_bytes();
-        memory.write(sp, low);
-        memory.write(sp.wrapping_add(1), high);
+        self.write(memory, Status::STACK_WRITE, next, high);
+        self.write(memory, Status::STACK_WRITE, sp, low);
         self.registers.set_hl(top);
         cycles::XTHL
     }
@@ -719,7 +783,7 @@ impl Cpu {
     }
 
     /// Reads an 8-bit operand. `M` reads memory at the address in `HL`.
-    fn read_operand(&self, memory: &mut impl MemoryBus, operand: Operand8) -> u8 {
+    fn read_operand(&mut self, memory: &mut impl MemoryBus, operand: Operand8) -> u8 {
         let r = &self.registers;
         match operand {
             Operand8::B => r.b,
@@ -728,13 +792,21 @@ impl Cpu {
             Operand8::E => r.e,
             Operand8::H => r.h,
             Operand8::L => r.l,
-            Operand8::M => memory.read(r.hl()),
+            Operand8::M => {
+                let address = r.hl();
+                self.read(memory, Status::MEMORY_READ, address)
+            }
             Operand8::A => r.a,
         }
     }
 
     /// Writes an 8-bit operand. `M` writes to memory at the address in `HL`.
     fn write_operand(&mut self, memory: &mut impl MemoryBus, operand: Operand8, value: u8) {
+        if operand == Operand8::M {
+            let address = self.registers.hl();
+            self.write(memory, Status::MEMORY_WRITE, address, value);
+            return;
+        }
         let r = &mut self.registers;
         match operand {
             Operand8::B => r.b = value,
@@ -743,7 +815,7 @@ impl Cpu {
             Operand8::E => r.e = value,
             Operand8::H => r.h = value,
             Operand8::L => r.l = value,
-            Operand8::M => memory.write(r.hl(), value),
+            Operand8::M => {}
             Operand8::A => r.a = value,
         }
     }
@@ -810,27 +882,55 @@ impl Cpu {
     fn push_word(&mut self, memory: &mut impl MemoryBus, value: u16) {
         let [high, low] = value.to_be_bytes();
         self.registers.sp = self.registers.sp.wrapping_sub(1);
-        memory.write(self.registers.sp, high);
+        self.write(memory, Status::STACK_WRITE, self.registers.sp, high);
         self.registers.sp = self.registers.sp.wrapping_sub(1);
-        memory.write(self.registers.sp, low);
+        self.write(memory, Status::STACK_WRITE, self.registers.sp, low);
     }
 
     /// Loads a 16-bit value from the stack: the low byte from `SP`, the high
     /// byte from `SP + 1`. `SP` grows by 2.
     fn pop_word(&mut self, memory: &mut impl MemoryBus) -> u16 {
-        let low = memory.read(self.registers.sp);
+        let low = self.read(memory, Status::STACK_READ, self.registers.sp);
         self.registers.sp = self.registers.sp.wrapping_add(1);
-        let high = memory.read(self.registers.sp);
+        let high = self.read(memory, Status::STACK_READ, self.registers.sp);
         self.registers.sp = self.registers.sp.wrapping_add(1);
         u16::from_le_bytes([low, high])
     }
 
-    /// Reads the byte at PC and moves PC to the next one.
-    fn fetch_byte(&mut self, memory: &mut impl MemoryBus) -> u8 {
-        let byte = memory.read(self.registers.pc);
+    /// Reads the byte at PC in a cycle with `status` and moves PC to the
+    /// next one.
+    fn fetch_byte(&mut self, memory: &mut impl MemoryBus, status: Status) -> u8 {
+        let byte = self.read(memory, status, self.registers.pc);
         self.registers.pc = self.registers.pc.wrapping_add(1);
         byte
     }
+
+    /// Reads the byte at `address` in a machine cycle with `status`.
+    fn read(&mut self, memory: &mut impl MemoryBus, status: Status, address: u16) -> u8 {
+        let value = memory.read(address);
+        self.machine_cycles.push(MachineCycle {
+            status,
+            address,
+            data: Some(value),
+        });
+        value
+    }
+
+    /// Writes `value` to `address` in a machine cycle with `status`.
+    fn write(&mut self, memory: &mut impl MemoryBus, status: Status, address: u16, value: u8) {
+        memory.write(address, value);
+        self.machine_cycles.push(MachineCycle {
+            status,
+            address,
+            data: Some(value),
+        });
+    }
+}
+
+/// The address an `IN` or `OUT` cycle puts on the bus: the 8080 copies the
+/// port to both halves, so port `10H` gives `1010H`.
+const fn port_address(port: u8) -> u16 {
+    u16::from_be_bytes([port, port])
 }
 
 #[cfg(test)]

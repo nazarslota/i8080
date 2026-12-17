@@ -211,6 +211,10 @@ the control bytes and the limits of the serial emulation.
 - **Decoding can't fail.** The 8080 runs all 256 opcodes. The 12
   undocumented ones copy documented ones: `08H` acts as `NOP`, `CBH` as
   `JMP`. `step` returns no `Result`.
+- **The CPU records its bus cycles.** `step` keeps the machine cycles of
+  the instruction, and `Cpu::machine_cycles` returns them: the status byte,
+  the address and the byte on the bus. A front panel lights its lamps from
+  them, so the bus traits need no extra method for the status.
 - **Each step reports clock cycles.** `app` needs them to keep the Altair's
   speed. A conditional `CALL` or `RET` takes longer when the condition holds,
   so the count depends on the flags.

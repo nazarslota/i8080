@@ -80,7 +80,9 @@ mod cycles;
 mod disassembler;
 mod flags;
 mod instruction;
+mod machine_cycle;
 mod registers;
+mod status;
 mod trace;
 
 pub use bus::{Bus, IoBus, MemoryBus, Unconnected};
@@ -88,5 +90,7 @@ pub use cpu::Cpu;
 pub use cycles::HALTED_STEP_CYCLES;
 pub use disassembler::{Disassembled, disassemble};
 pub use flags::Flags;
+pub use machine_cycle::MachineCycle;
 pub use registers::Registers;
+pub use status::Status;
 pub use trace::TraceLine;
