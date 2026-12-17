@@ -1,0 +1,3 @@
+[alias]
+# `cargo xtask check` runs the project's chores; xtask/src/main.rs lists them.
+xtask = "run --quiet --package xtask --"

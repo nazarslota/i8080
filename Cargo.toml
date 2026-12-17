@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["app", "crates/*"]
+members = ["app", "crates/*", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ i8080 = { path = "crates/i8080" }
 altair = { path = "crates/altair" }
 clap = { version = "4.6.7", features = ["derive"] }
 crossterm = { version = "0.29.0", default-features = false }
+sha2 = "0.11.3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

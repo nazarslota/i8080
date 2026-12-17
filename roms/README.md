@@ -16,6 +16,17 @@ ships no copyrighted software, so you supply these files yourself:
 
 ## Where to get them
 
+One command fetches them all:
+
+```sh
+cargo xtask roms
+```
+
+It downloads each missing file with `curl`, writes `hello.bin` and checks
+every file against the SHA-256 in `xtask/src/roms.rs`. A file with another
+hash stops the run and stays as it is. To download a file by hand, take its
+source from the sections below.
+
 **CPU diagnostics.** Download the four `.COM` files from the
 [`cpu_tests`](https://github.com/superzazu/8080/tree/master/cpu_tests)
 folder of the superzazu/8080 emulator.

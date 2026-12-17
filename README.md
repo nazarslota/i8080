@@ -32,6 +32,7 @@ image in [`roms/`](roms). This repository ships no copyrighted software;
 [roms/README.md](roms/README.md) says where to get each file.
 
 ```sh
+cargo xtask roms                                                   # fetch roms/
 cargo run --release -- basic 8k-4.0 "roms/8K BASIC Ver 4-0.tap"   # Altair BASIC
 cp "roms/Disk BASIC 300-5-F.dsk" basic.dsk
 cargo run --release -- disk-basic basic.dsk                       # Disk BASIC
@@ -85,6 +86,7 @@ function.
 | [`i8080`](crates/i8080)   | The CPU core. `no_std`, no dependencies, knows nothing about any machine. |
 | [`altair`](crates/altair) | Altair 8800 hardware: the S-100 backplane and its cards.                  |
 | [`app`](app)              | The `altair` command-line program.                                        |
+| [`xtask`](xtask)          | Chores: `cargo xtask check` before a commit, `cargo xtask roms`.          |
 
 ## References
 
