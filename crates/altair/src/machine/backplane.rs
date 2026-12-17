@@ -6,7 +6,7 @@ use crate::cards::Card;
 
 /// What a read returns when no card claims the address or port. No card
 /// drives the data lines, so the CPU reads all 1s.
-const OPEN_BUS: u8 = 0xFF;
+pub(super) const OPEN_BUS: u8 = 0xFF;
 
 /// The S-100 backplane: a row of slots that connects the CPU to the cards.
 ///

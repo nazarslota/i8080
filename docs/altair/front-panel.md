@@ -143,9 +143,22 @@ an example for each:
 | STOP         | `stop()`            |
 | SINGLE STEP  | `single_step()`     |
 | RESET        | `reset()`           |
+| the lights   | `lights()`          |
 
 `toggle_in(address, bytes)` enters a program the way the steps above do.
-The emulator differs from the panel in three places: `single_step` executes
-a whole instruction, not one machine cycle; PROTECT, UNPROTECT and AUX are
-missing, since no program here needs them; and the lights exist only as the
-byte each EXAMINE and DEPOSIT method returns.
+
+`lights()` returns a brightness from 0.0 to 1.0 for each light. A running
+program changes the bus on every machine cycle, so a light glows as bright
+as the share of cycles that lit it since the last call. Call it once per
+frame. A stopped CPU waits on the fetch at `PC`, and the lights show that
+cycle: the address, the byte there, `MEMR`, `M1`, `WO` and `WAIT`.
+
+The emulator differs from the panel in four places:
+
+- `single_step` executes a whole instruction, not one machine cycle.
+- PROTECT, UNPROTECT and AUX are missing, since no program here needs
+  them. PROT and HLDA stay off.
+- Each machine cycle counts the same towards the brightness, whatever its
+  clock states.
+- A cycle that moves no byte, such as the one after `HLT`, shows `FFH` on
+  the data lights: no card drives the data lines.

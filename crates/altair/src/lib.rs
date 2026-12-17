@@ -37,4 +37,4 @@
 pub mod cards;
 mod machine;
 
-pub use machine::{Altair, AltairBuilder, Backplane, FrontPanel};
+pub use machine::{Altair, AltairBuilder, Backplane, FrontPanel, Lights};

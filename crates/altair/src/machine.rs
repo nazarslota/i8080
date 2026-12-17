@@ -4,11 +4,14 @@ use i8080::{Cpu, IoBus, MemoryBus, Registers, TraceLine};
 
 mod backplane;
 mod front_panel;
+mod lights;
 
 pub use backplane::Backplane;
 pub use front_panel::FrontPanel;
+pub use lights::Lights;
 
 use crate::cards::Card;
+use lights::Lamps;
 
 /// The port where a program reads the sense switches, the upper eight front
 /// panel switches.
@@ -64,6 +67,8 @@ pub struct Altair {
     switches: u16,
     /// `true` after RUN, `false` after STOP.
     running: bool,
+    /// The cycles that lit each front panel light since the last read.
+    lamps: Lamps,
 }
 
 impl Altair {
@@ -152,19 +157,24 @@ impl Altair {
     fn step_and_trace(&mut self, trace: bool) -> (u32, Option<TraceLine>) {
         let interrupt_pending = self.backplane.interrupt_pending();
         let registers = self.cpu.registers;
+        let inte = self.cpu.interrupts_enabled();
         let [sense_switches, _] = self.switches.to_be_bytes();
         let mut bus = MachineBus {
             backplane: &mut self.backplane,
             sense_switches,
         };
-        if interrupt_pending && let Some(cycles) = self.cpu.interrupt(&mut bus, || INTERRUPT_OPCODE)
+        let (cycles, line) = if interrupt_pending
+            && let Some(cycles) = self.cpu.interrupt(&mut bus, || INTERRUPT_OPCODE)
         {
             let line = trace.then(|| TraceLine::new(registers, |_| INTERRUPT_OPCODE));
-            return (cycles, line);
-        }
-        let line = (trace && !self.cpu.is_halted())
-            .then(|| TraceLine::new(registers, |address| bus.read(address)));
-        (self.cpu.step(&mut bus), line)
+            (cycles, line)
+        } else {
+            let line = (trace && !self.cpu.is_halted())
+                .then(|| TraceLine::new(registers, |address| bus.read(address)));
+            (self.cpu.step(&mut bus), line)
+        };
+        self.lamps.count(self.cpu.machine_cycles(), inte);
+        (cycles, line)
     }
 
     /// Returns the CPU's interrupt enable (INTE).
@@ -279,6 +289,7 @@ impl AltairBuilder {
             backplane: self.backplane,
             switches: 0x0000,
             running: false,
+            lamps: Lamps::default(),
         }
     }
 }
@@ -564,6 +575,63 @@ mod tests {
         assert_eq!(stored, 0x42);
         assert_eq!(opcode, 0x76); // HLT
         assert_eq!(altair.cpu.registers.pc, pc);
+    }
+
+    #[test]
+    fn lights_show_share_of_cycles() {
+        let (mut altair, _) = altair_with_screen();
+        // 0000H: MVI A,0FH; OUT 20H
+        toggle_in(&mut altair, 0x0000, &[0x3E, 0x0F, 0xD3, 0x20]);
+        altair.front_panel().run();
+
+        altair.step();
+        altair.step();
+        let lights = altair.front_panel().lights();
+
+        // fetch 3EH, read 0FH, fetch D3H, read 20H, output 0FH
+        assert_eq!(lights.status[4], 0.2); // OUT
+        assert_eq!(lights.status[5], 0.4); // M1
+        assert_eq!(lights.data[0], 0.6); // D0 of 0FH, D3H, 0FH
+        assert_eq!(lights.address[5], 0.2); // A5 of 2020H
+        assert_eq!(lights.wait, 0.0);
+    }
+
+    #[test]
+    fn halted_cpu_lights_hlta_and_wait() {
+        let (mut altair, _) = altair_with_screen();
+        toggle_in(&mut altair, 0x0000, &[0x76]); // HLT
+        altair.front_panel().run();
+        altair.step();
+        altair.front_panel().lights();
+
+        altair.step(); // the CPU waits
+        let lights = altair.front_panel().lights();
+
+        assert_eq!(lights.status, [0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]); // 8AH
+        assert_eq!(lights.address[0], 1.0); // 0001H
+        assert_eq!(lights.data, [1.0; 8]); // no card drives the bus
+        assert_eq!(lights.wait, 1.0);
+    }
+
+    #[test]
+    fn trace_step_leaves_lights_as_step_does() {
+        let program = [0x3E, 0x41, 0x32, 0x00, 0x80]; // MVI A,41H; STA 8000H
+        let (mut stepped, _) = altair_with_screen();
+        let (mut traced, _) = altair_with_screen();
+        for altair in [&mut stepped, &mut traced] {
+            toggle_in(altair, 0x0000, &program);
+            altair.front_panel().run();
+        }
+
+        stepped.step();
+        stepped.step();
+        traced.trace_step();
+        traced.trace_step();
+
+        assert_eq!(
+            traced.front_panel().lights(),
+            stepped.front_panel().lights()
+        );
     }
 
     #[test]

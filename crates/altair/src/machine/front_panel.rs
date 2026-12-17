@@ -1,8 +1,8 @@
 //! The front panel. [`FrontPanel`] documents it.
 
-use i8080::{IoBus, MemoryBus};
+use i8080::{IoBus, MachineCycle, MemoryBus, Status};
 
-use super::{Altair, Backplane};
+use super::{Altair, Backplane, Lights};
 
 /// The `JMP` opcode, which EXAMINE feeds the CPU.
 const JMP_OPCODE: u8 = 0xC3;
@@ -75,6 +75,20 @@ impl<'a> FrontPanel<'a> {
     /// ```
     pub fn set_switches(&mut self, switches: u16) {
         self.altair.switches = switches;
+    }
+
+    /// Returns the 16 switches A0 to A15, as
+    /// [`set_switches`](FrontPanel::set_switches) set them.
+    ///
+    /// ```
+    /// # let mut altair = altair::Altair::builder().build();
+    /// let mut panel = altair.front_panel();
+    /// panel.set_switches(0x2000);
+    ///
+    /// assert_eq!(panel.switches(), 0x2000);
+    /// ```
+    pub const fn switches(&self) -> u16 {
+        self.altair.switches
     }
 
     /// EXAMINE: sets `PC` to the address on the switches.
@@ -252,6 +266,28 @@ impl<'a> FrontPanel<'a> {
     /// ```
     pub fn reset(&mut self) {
         self.altair.cpu.reset();
+    }
+
+    /// Returns how bright each light glows since the last call. [`Lights`]
+    /// explains the brightness and shows an example.
+    pub fn lights(&mut self) -> Lights {
+        let altair = &mut *self.altair;
+        if !altair.running {
+            let inte = altair.cpu.interrupts_enabled();
+            if altair.cpu.is_halted() {
+                altair.lamps.hold(None, inte);
+            } else {
+                // A stopped CPU waits on the fetch of the opcode at PC.
+                let address = altair.cpu.registers.pc;
+                let fetch = MachineCycle {
+                    status: Status::INSTRUCTION_FETCH,
+                    address,
+                    data: Some(altair.backplane.read(address)),
+                };
+                altair.lamps.hold(Some(&fetch), inte);
+            }
+        }
+        altair.lamps.take()
     }
 
     /// Feeds `instruction` to the CPU through the data bus and lets the CPU
